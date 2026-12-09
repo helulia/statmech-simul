@@ -1,0 +1,294 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Spins · Ising model</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css">
+<link rel="stylesheet" href="../../assets/css/tokens.css">
+<link rel="stylesheet" href="../../assets/css/base.css">
+<script>
+  try {
+    const q = new URLSearchParams(location.search).get('theme');
+    const t = q || localStorage.getItem('statmech-theme');
+    if (t === 'dark' || t === 'light') document.documentElement.dataset.theme = t;
+  } catch (e) {}
+</script>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/contrib/auto-render.min.js"
+        onload="window.dispatchEvent(new Event('katex-ready'))"></script>
+<style>
+  #lattice-wrap { display: flex; justify-content: center; }
+  #lattice {
+    image-rendering: pixelated; border: 1px solid var(--rule); border-radius: 2px;
+    width: min(100%, 520px); height: auto; display: block;
+  }
+  #lattice.kymo { width: 100%; height: 300px; }
+  .btn-group { display: flex; gap: 6px; flex-wrap: wrap; }
+  .btn-group button { padding: 6px 10px; }
+  .scan-progress { font-family: var(--font-mono); font-size: .8rem; color: var(--muted); }
+  .checks td:nth-child(4) { text-align: left; font-family: var(--font-ui); }
+  .ok { color: var(--fg); }
+  .warn { color: var(--up); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="site-header">
+    <a class="site-title" href="../../index.html">Statistical Mechanics — Simulations</a>
+    <span class="crumb">Spins / <a href="./index.html">CLT</a> · <a href="./ensembles.html">Ensembles</a> · <a href="./entropy.html">Entropy</a> · <strong>Ising</strong></span>
+    <span class="spacer"></span>
+    <button id="theme-toggle" aria-label="Toggle color theme">light</button>
+  </header>
+
+  <h1>The Ising model: interacting spins</h1>
+  <p class="muted">Spins on a lattice that now feel their neighbours:
+  $H = -J\sum_{\langle ij\rangle} s_i s_j - h\sum_i s_i$, nearest-neighbour pairs
+  $\langle ij\rangle$, periodic boundaries. $J>0$ favours aligned neighbours
+  (ferromagnet), $J&lt;0$ anti-aligned (antiferromagnet), $J=0$ is the free chain of the
+  other pages. Units: $k_B = 1$, energies ($J$, $h$, $T$) in units of $|J|$. The canonical
+  ensemble at temperature $T$ is sampled with the Metropolis algorithm.</p>
+  <p class="small" style="margin-top:6px"><strong>Ising page: $s_i = \pm 1$</strong>, as in
+  the course's Ising lecture (w4.pdf); the other spin pages use $s_i=\pm\tfrac12$.</p>
+
+  <!-- ============ hero: live lattice ============ -->
+  <section class="panel" id="hero">
+    <div style="display:flex; justify-content:space-between; align-items:baseline; gap:16px; flex-wrap:wrap; margin-bottom:12px">
+      <h3 style="margin:0">The lattice <span class="muted small" id="lattice-note"></span></h3>
+      <span style="display:inline-flex; gap:16px">
+        <span class="chip up"><span class="swatch"></span><span class="glyph">↑</span> up (+1)</span>
+        <span class="chip down"><span class="swatch"></span><span class="glyph">↓</span> down (−1)</span>
+      </span>
+    </div>
+    <div id="lattice-wrap"><canvas id="lattice" aria-label="Spin configuration"></canvas></div>
+    <div class="readout-strip">
+      <span>t = <span id="ro-t">0</span> sweeps</span>
+      <span><span id="ro-o-name">m</span> = <span id="ro-o">–</span></span>
+      <span>E/N = <span id="ro-e">–</span></span>
+      <span>acceptance = <span id="ro-acc">–</span></span>
+    </div>
+  </section>
+
+  <!-- ============ controls ============ -->
+  <section class="panel" style="margin-top:20px">
+    <div class="controls">
+      <div class="ctl">
+        <label>lattice</label>
+        <div class="btn-group" id="grp-geom">
+          <button data-v="chain" aria-pressed="false">1D chain</button>
+          <button data-v="square" aria-pressed="true">square</button>
+          <button data-v="triangular" aria-pressed="false">triangular</button>
+        </div>
+      </div>
+      <div class="ctl">
+        <label>coupling J</label>
+        <div class="btn-group" id="grp-J">
+          <button data-v="1" aria-pressed="true" title="ferromagnet">+1 ferro</button>
+          <button data-v="0" aria-pressed="false" title="non-interacting spins">0 free</button>
+          <button data-v="-1" aria-pressed="false" title="antiferromagnet">−1 anti</button>
+        </div>
+      </div>
+      <div class="ctl">
+        <label for="ctl-L" id="lab-L">L — linear size</label>
+        <div class="row"><input type="range" id="ctl-L" min="0" max="8" step="1" value="6"><output id="out-L">64</output></div>
+      </div>
+      <div class="ctl">
+        <label for="ctl-T">T — temperature [|J|/k_B]</label>
+        <div class="row"><input type="range" id="ctl-T" min="0.05" max="6" step="0.01" value="2.3"><output id="out-T">2.30</output></div>
+      </div>
+      <div class="ctl">
+        <label for="ctl-h">h — external field [|J|]</label>
+        <div class="row"><input type="range" id="ctl-h" min="-2" max="2" step="0.01" value="0"><output id="out-h">0.00</output></div>
+      </div>
+      <div class="ctl">
+        <label for="ctl-speed">speed — sweeps per frame</label>
+        <div class="row"><input type="range" id="ctl-speed" min="1" max="50" step="1" value="2"><output id="out-speed">2</output></div>
+      </div>
+      <div class="ctl">
+        <label>initial state</label>
+        <div class="btn-group" id="grp-init">
+          <button data-v="up" aria-pressed="false">all ↑</button>
+          <button data-v="down" aria-pressed="false">all ↓</button>
+          <button data-v="random" aria-pressed="true">random</button>
+          <button data-v="neel" aria-pressed="false" title="checkerboard (bipartite lattices only)">Néel</button>
+        </div>
+      </div>
+      <div class="ctl">
+        <label for="ctl-seed">seed</label>
+        <div class="row"><input type="text" id="ctl-seed" value="20261209" spellcheck="false"></div>
+      </div>
+      <div class="ctl" style="grid-column: span 2">
+        <label>&nbsp;</label>
+        <div class="row">
+          <button id="btn-play" class="primary" style="min-width:6.5em">▶ play</button>
+          <button id="btn-step" title="one sweep">step</button>
+          <button id="btn-reset">reset</button>
+          <button id="btn-quench" title="random start, then run at T = 1.0: domain coarsening">quench</button>
+        </div>
+      </div>
+    </div>
+    <p class="small muted" style="margin-bottom:0">Changing $T$, $h$ or $J$ keeps the current
+    configuration (heat or cool it in place) and restarts the time series, so averages
+    always refer to one set of parameters. Changing the lattice, its size, the initial
+    state or the seed resets. <strong>quench</strong> = random (infinite-$T$) start suddenly run at
+    $T = 1.0$: watch domains coarsen.</p>
+  </section>
+
+  <!-- ============ time series + readouts ============ -->
+  <h2>Time series and equilibration</h2>
+  <div class="two-col">
+    <div>
+      <section class="panel">
+        <figure class="plot" id="plotTs-o"></figure>
+        <figure class="plot" id="plotTs-e" style="margin-top:14px"></figure>
+        <div class="ctl" style="margin-top:12px">
+          <label for="ctl-cut">equilibration cutoff — discard the first</label>
+          <div class="row"><input type="range" id="ctl-cut" min="0" max="5000" step="50" value="500"><output id="out-cut">500</output></div>
+        </div>
+        <figcaption class="small muted" style="margin-top:10px">
+          Shaded: the discarded equilibration window. Averages use only the sweeps after it.
+          Dashed: exact value where one is known. Check convergence the way the numerical
+          exercise does: run from <em>all ↑</em> and from <em>random</em>. After the cutoff
+          both series should fluctuate around the same level.
+        </figcaption>
+      </section>
+    </div>
+    <div>
+      <section class="panel" style="overflow-x:auto">
+        <table class="readouts">
+          <thead><tr><th>quantity (after cutoff)</th><th>measured</th><th>exact</th></tr></thead>
+          <tbody>
+            <tr><td>sweeps used</td><td id="rd-n">–</td><td class="muted">—</td></tr>
+            <tr><td>acceptance rate</td><td id="rd-acc">–</td><td class="muted">→ 1 as T → ∞</td></tr>
+            <tr><td>τ_int of E (sweeps)</td><td id="rd-taue">–</td><td class="muted">—</td></tr>
+            <tr><td>τ_int of order param. (sweeps)</td><td id="rd-tauo">–</td><td class="muted">—</td></tr>
+            <tr><td>effective independent samples</td><td id="rd-neff">–</td><td class="muted">n / 2τ</td></tr>
+            <tr><td id="rd-o-name">⟨|m|⟩</td><td id="rd-o">–</td><td id="rd-o-x">–</td></tr>
+            <tr><td>⟨E⟩/N</td><td id="rd-e">–</td><td id="rd-e-x">–</td></tr>
+            <tr><td>C/N = β²⟨δE²⟩/N</td><td id="rd-c">–</td><td id="rd-c-x">–</td></tr>
+            <tr><td id="rd-chi-name">χ/N</td><td id="rd-chi">–</td><td id="rd-chi-x">–</td></tr>
+          </tbody>
+        </table>
+        <p class="small muted" style="margin:10px 0 0" id="rd-note">
+          Errors: binned jackknife, bins ≥ 5 τ_int long.
+        </p>
+      </section>
+    </div>
+  </div>
+
+  <!-- ============ temperature scan ============ -->
+  <h2>Temperature scan</h2>
+  <p class="muted" style="max-width:68ch">Each temperature is an independent run (own seed
+  derived from the seed above, same lattice type, $J$ and $h$): equilibrate, then measure.
+  Points appear as they finish. Run several sizes $L$ to see the transition sharpen.
+  Up to four runs are kept for comparison. Below $T_c$ a <em>random</em> start can freeze
+  into a stripe state: two straight domain walls wrapping around the periodic box, which
+  live for a very long time. Running the same $L$ from both starts exposes this (see Checks).</p>
+  <section class="panel">
+    <div class="controls">
+      <div class="ctl">
+        <label for="ctl-sL" id="lab-sL">L — linear size (scan)</label>
+        <div class="row"><input type="range" id="ctl-sL" min="0" max="8" step="1" value="4"><output id="out-sL">32</output></div>
+      </div>
+      <div class="ctl">
+        <label for="ctl-tmin">T range</label>
+        <div class="row">
+          <input type="number" id="ctl-tmin" value="1.0" step="0.1" min="0.05">
+          <span class="muted">to</span>
+          <input type="number" id="ctl-tmax" value="4.0" step="0.1" min="0.1">
+        </div>
+      </div>
+      <div class="ctl">
+        <label for="ctl-npts">points</label>
+        <div class="row"><input type="number" id="ctl-npts" value="31" min="2" max="200" step="1"></div>
+      </div>
+      <div class="ctl">
+        <label for="ctl-neq">sweeps: equilibrate / measure</label>
+        <div class="row">
+          <input type="number" id="ctl-neq" value="1000" min="0" step="100">
+          <input type="number" id="ctl-nmeas" value="5000" min="100" step="500">
+        </div>
+      </div>
+      <div class="ctl">
+        <label>start each T from</label>
+        <div class="btn-group" id="grp-sinit">
+          <button data-v="ordered" aria-pressed="true" title="the T = 0 state: all aligned (ferro), Néel (antiferro)">ordered</button>
+          <button data-v="random" aria-pressed="false">random</button>
+        </div>
+      </div>
+      <div class="ctl">
+        <label>&nbsp;</label>
+        <div class="row">
+          <button id="btn-scan" class="primary">run scan</button>
+          <button id="btn-scan-stop" disabled>stop</button>
+          <button id="btn-scan-clear">clear</button>
+        </div>
+      </div>
+    </div>
+    <p class="scan-progress" id="scan-progress" style="margin-bottom:0">no scan yet</p>
+  </section>
+
+  <div class="two-col" style="margin-top:20px">
+    <section class="panel"><figure class="plot" id="plotS-o"></figure></section>
+    <section class="panel"><figure class="plot" id="plotS-e"></figure></section>
+  </div>
+  <div class="two-col" style="margin-top:20px">
+    <section class="panel"><figure class="plot" id="plotS-c"></figure></section>
+    <section class="panel"><figure class="plot" id="plotS-chi"></figure></section>
+  </div>
+  <p class="small muted" style="max-width:none; margin-top:10px" id="scan-caption">
+    Dots: Monte Carlo, error bars ±1σ from the binned jackknife. Filled: the latest run;
+    hollow: earlier runs. A point is drawn hollow-dashed if its run was too short for
+    its autocorrelation time (fewer than 8 bins of 5 τ). Dashed curve: exact result
+    where known. Thin vertical line: the live $T$.
+  </p>
+
+  <!-- ============ checks ============ -->
+  <h2>Checks</h2>
+  <section class="panel" style="overflow-x:auto">
+    <table class="readouts checks">
+      <thead><tr><th>check</th><th>expected</th><th>measured</th><th>verdict</th></tr></thead>
+      <tbody id="checks-body"><tr><td colspan="4" class="muted">run a temperature scan to fill this table</td></tr></tbody>
+    </table>
+  </section>
+
+  <!-- ============ algorithm ============ -->
+  <h2>The algorithm</h2>
+  <section class="prose">
+    <p><strong>Single-spin-flip Metropolis.</strong> Pick a spin at random and compute the
+    energy change of flipping it from its neighbours alone,
+    $\Delta E = 2 s_i\,(J\sum_{j\in\partial i} s_j + h)$. Accept the flip with probability
+    $\min(1, e^{-\beta\Delta E})$. Moves downhill are always accepted; uphill moves are
+    accepted with the Boltzmann factor of the cost.</p>
+    <p><strong>Why it samples the canonical ensemble.</strong> The ratio of forward and
+    backward acceptance is $e^{-\beta\Delta E} = P_\nu/P_\mu$ for Boltzmann weights
+    $P \propto e^{-\beta E}$. That is <em>detailed balance</em>, so the Boltzmann
+    distribution is stationary. Single flips can reach every configuration (ergodicity),
+    so it is also the unique distribution the chain converges to. Time averages along
+    the run then equal canonical ensemble averages: the ergodic idea of Lecture notes 2.</p>
+    <p><strong>Bookkeeping.</strong> One <em>sweep</em> = $N$ attempted flips; all times
+    are in sweeps. The neighbour sum takes only $z+1$ values ($z$ = number of neighbours),
+    so the $2(z+1)$ acceptance probabilities are tabulated once per $T$ (10 for the
+    square lattice). Energy and magnetisation are updated incrementally with integer
+    arithmetic, so they cannot drift. One exception: at $J = h = 0$ every $\Delta E = 0$, so
+    plain Metropolis would accept every move. The chain would then be periodic ($M$
+    changes by exactly $\pm2$ per attempt) and per-sweep samples would see only half the
+    allowed values of $M$. There the acceptance is ½ (the heat-bath rule), which keeps
+    detailed balance.</p>
+    <p><strong>Error sources.</strong> Metropolis is exact in the limit of an infinitely
+    long run. The only errors are finite lattice size, finite run length (statistical
+    error) and correlated samples. Equilibration bias is removed by the cutoff, and the
+    correlations are handled by binning into blocks longer than the integrated
+    autocorrelation time $\tau_\text{int}$.</p>
+  </section>
+
+  <section class="prose" id="explain" style="margin-top:40px">
+    <p class="muted small">loading explanation…</p>
+  </section>
+</div>
+
+<script type="module" src="./ising.js"></script>
+</body>
+</html>

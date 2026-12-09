@@ -168,6 +168,34 @@ export function createPlot(container, opts = {}) {
     }
   }
 
+  // Filled rectangle in data coords (e.g. a shaded equilibration window).
+  function rect(id, x0, x1, y0, y1, { fill = 'var(--grid)', opacity = 1 } = {}) {
+    const g = layer(id);
+    g.replaceChildren();
+    const X0 = sx(Math.min(x0, x1)), X1 = sx(Math.max(x0, x1));
+    const Y0 = sy(Math.max(y0, y1)), Y1 = sy(Math.min(y0, y1));
+    g.appendChild(el('rect', {
+      x: X0, y: Y0, width: Math.max(0, X1 - X0), height: Math.max(0, Y1 - Y0),
+      fill, opacity,
+    }));
+  }
+
+  // Vertical error bars ±errs[i] around (xs[i], ys[i]) with small caps.
+  function errorbars(id, xs, ys, errs, { color = 'var(--fg)', width = 1, cap = 2.5, opacity = 1 } = {}) {
+    const g = layer(id);
+    g.replaceChildren();
+    let d = '';
+    for (let i = 0; i < xs.length; i++) {
+      const e = errs[i];
+      if (!(e > 0) || !isFinite(ys[i])) continue;
+      const X = sx(xs[i]), Ya = sy(ys[i] - e), Yb = sy(ys[i] + e);
+      d += `M${X.toFixed(2)},${Ya.toFixed(2)}L${X.toFixed(2)},${Yb.toFixed(2)}`;
+      d += `M${(X - cap).toFixed(2)},${Ya.toFixed(2)}L${(X + cap).toFixed(2)},${Ya.toFixed(2)}`;
+      d += `M${(X - cap).toFixed(2)},${Yb.toFixed(2)}L${(X + cap).toFixed(2)},${Yb.toFixed(2)}`;
+    }
+    if (d) g.appendChild(el('path', { d, fill: 'none', stroke: color, 'stroke-width': width, opacity }));
+  }
+
   // Direct label at data coords (for Plot B curve labels).
   function label(id, text, x, y, { color = 'var(--fg)', anchor = 'start' } = {}) {
     let t = gLabels.querySelector(`[data-id="${id}"]`);
@@ -191,6 +219,6 @@ export function createPlot(container, opts = {}) {
     svg,
     setDomain(x0, x1, y0, y1) { dom = { x0, x1, y0, y1 }; },
     get domain() { return { ...dom }; },
-    axes, bars, line, dots, label, remove, setLabels,
+    axes, bars, line, dots, rect, errorbars, label, remove, setLabels,
   };
 }
