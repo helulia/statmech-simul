@@ -302,6 +302,10 @@
   </section>
 </div>
 
-<script type="module" src="./ising.js"></script>
+<!-- ?v= tags: GitHub Pages lets browsers cache files for 10 min, so after an
+     update a browser could mix new HTML with old JS. Bump the SAME tag here, in
+     ising.js (import + worker URL ×2) and in ising-worker.js whenever any
+     ising*.js file changes. -->
+<script type="module" src="./ising.js?v=20261211b"></script>
 </body>
 </html>

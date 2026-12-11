@@ -9,7 +9,7 @@ import { cssColor } from './chainview.js';
 import {
   GEOMETRIES, observableMode, ORDER_LABEL, ORDER_TEX, CHI_LABEL,
   analyzeSeries, exactReferences, groundStateEnergy, orderedInit,
-} from './ising-model.js';
+} from './ising-model.js?v=20261211b'; // version tag: see ising.html
 
 const $ = (id) => document.getElementById(id);
 const fmtInt = (n) => n.toLocaleString('en-US');
@@ -60,7 +60,22 @@ const nSpins = (L, geom = state.geom) => L ** GEOMETRIES[geom].dim;
 const latInfo = () => ({ geom: state.geom, N: nSpins(sizeL()) });
 
 // ---------------- live worker ----------------
-const worker = new Worker(new URL('./ising-worker.js', import.meta.url), { type: 'module' });
+const WORKER_URL = new URL('./ising-worker.js?v=20261211b', import.meta.url); // version tag: see ising.html
+const worker = new Worker(WORKER_URL, { type: 'module' });
+
+// A failing worker used to be silent (no frames, so no values ever appear).
+// Surface it instead, and unblock the request/response loop.
+function workerFailed(where, message) {
+  stopPlay();
+  pending = 0;
+  const msg = `⚠ The simulation ${where} failed: ${message || 'unknown error'}. ` +
+    'If the page was just updated, do a hard refresh (Ctrl+F5) so all files are the same version.';
+  $('lattice-note').textContent = msg;
+  $('rd-note').textContent = msg;
+  console.error(msg);
+}
+worker.onerror = (e) => { e.preventDefault?.(); workerFailed('worker', e.message); };
+worker.onmessageerror = () => workerFailed('worker', 'message could not be read');
 let simId = 0;   // changes on reset (new lattice): stale frames ignored entirely
 let epoch = 0;   // changes on reset or parameter change: stale series ignored
 let pending = 0; // outstanding requests to the worker
@@ -430,7 +445,13 @@ function startScan() {
     seed: state.seed, points: [], status: 'running',
   };
   runs.push(run);
-  scanWorker = new Worker(new URL('./ising-worker.js', import.meta.url), { type: 'module' });
+  scanWorker = new Worker(WORKER_URL, { type: 'module' });
+  scanWorker.onerror = (e) => {
+    e.preventDefault?.();
+    run.status = 'failed';
+    $('scan-progress').textContent = `⚠ scan worker failed: ${e.message || 'unknown error'} (hard refresh with Ctrl+F5 if the page was just updated)`;
+    finishScanWorker();
+  };
   scanWorker.onmessage = (ev) => {
     const m = ev.data;
     if (m.runId !== run.id) return;
