@@ -16,6 +16,13 @@ const fmtInt = (n) => n.toLocaleString('en-US');
 
 const SIZES_2D = [8, 12, 16, 24, 32, 48, 64, 96, 128];
 const SIZES_1D = [16, 32, 64, 128, 256, 512, 1024, 2048, 4096];
+const SIZES_3D = [4, 6, 8, 10, 12, 16, 20, 24, 32]; // 16³ = 4096 spins, as many as 64²
+// Slider index remembered per lattice. Defaults: L = 64 (2D), N = 1024 (1D),
+// L = 16 (3D); scan: L = 32 (2D), N = 256 (1D), L = 8 (3D, keeps a scan to seconds).
+const DEFAULT_LIDX = { chain: 6, square: 6, triangular: 6, cubic: 5 };
+const DEFAULT_SCAN_LIDX = { chain: 4, square: 4, triangular: 4, cubic: 2 };
+// Scan T range per dimension (3D T_c ≈ 4.51 lies outside the 2D range).
+const DEFAULT_TRANGE = { 1: [1.0, 4.0], 2: [1.0, 4.0], 3: [3.0, 6.0] };
 const QUENCH_T = 1.0;           // quench target temperature [|J|]
 const MAX_SERIES = 200000;      // sweeps kept in the live time series
 const KYMO_ROWS = 300;          // rows of the 1D space-time picture
@@ -43,10 +50,13 @@ const state = {
   geom: 'square', J: 1, h: 0, T: 2.3, Lidx: 6, speed: 2,
   init: 'random', seed: 20261209, cut: 500,
   scanInit: 'ordered',
+  zs: 0, // z-slice shown for the cubic lattice
+  LidxBy: { ...DEFAULT_LIDX },
+  sLidxBy: { ...DEFAULT_SCAN_LIDX },
 };
-const sizes = () => (state.geom === 'chain' ? SIZES_1D : SIZES_2D);
+const sizes = () => SIZES_FOR(state.geom);
 const sizeL = (idx = state.Lidx) => sizes()[idx];
-const nSpins = (L, geom = state.geom) => (GEOMETRIES[geom].dim === 1 ? L : L * L);
+const nSpins = (L, geom = state.geom) => L ** GEOMETRIES[geom].dim;
 const latInfo = () => ({ geom: state.geom, N: nSpins(sizeL()) });
 
 // ---------------- live worker ----------------
@@ -203,13 +213,25 @@ function renderLattice(newFrame = false) {
     return;
   }
   canvas.classList.remove('kymo');
-  if (geom === 'square') {
+  if (spins.length !== nSpins(L)) return; // stale frame from the previous lattice
+  if (geom === 'square' || geom === 'cubic') {
+    // cubic: show z-slice zs, the contiguous block [zs·L², (zs+1)·L²)
+    const cubic = geom === 'cubic';
+    const zs = cubic ? Math.min(state.zs, L - 1) : 0;
+    const off = zs * L * L;
     if (canvas.width !== L || canvas.height !== L) { canvas.width = L; canvas.height = L; }
     canvas.style.aspectRatio = '1 / 1';
     const img = ctx.createImageData(L, L);
-    for (let i = 0; i < L * L; i++) paint(img, 4 * i, spins[i] > 0 ? colors.up : colors.down);
+    let mSlice = 0;
+    for (let i = 0; i < L * L; i++) {
+      const s = spins[off + i];
+      mSlice += s;
+      paint(img, 4 * i, s > 0 ? colors.up : colors.down);
+    }
     ctx.putImageData(img, 0, 0);
-    $('lattice-note').textContent = `— ${L} × ${L} = ${fmtInt(L * L)} spins, periodic`;
+    $('lattice-note').textContent = cubic
+      ? `— ${L} × ${L} × ${L} = ${fmtInt(L ** 3)} spins, periodic; showing slice z = ${zs} (slice m = ${(mSlice / (L * L)).toFixed(3)})`
+      : `— ${L} × ${L} = ${fmtInt(L * L)} spins, periodic`;
   } else {
     // triangular: odd rows shifted by half a site; each site 2 px wide
     const W = 2 * L + 1;
@@ -273,12 +295,22 @@ function runAnalysis() {
   const refs = exactReferences(state.geom, N, state.J, state.h);
   const T = state.T;
   const exNote = refs.kind && refs.kind.startsWith('Onsager') ? ' (L=∞)' : '';
-  const ox = refs.order ? refs.order(T) : null;
-  $('rd-o-x').textContent = ox === null ? '—'
-    : ox === 0 && exNote ? '0 (L = ∞ only; finite L > 0)' : fmt(ox, 5) + exNote;
-  $('rd-e-x').textContent = refs.e ? fmt(refs.e(T), 5) + exNote : '—';
-  $('rd-c-x').textContent = refs.c ? fmt(refs.c(T), 5) + exNote : '—';
-  $('rd-chi-x').textContent = refs.chi ? fmt(refs.chi(T), 5) : '—';
+  const zeroT = !(T > 0);
+  if (zeroT) {
+    // T = 0: only the ground-state energy is a meaningful reference
+    const e0 = groundStateEnergy(state.geom, state.J, state.h);
+    $('rd-o-x').textContent = '—';
+    $('rd-e-x').textContent = e0 === null ? '—' : `${fmt(e0, 5)} (ground state)`;
+    $('rd-c-x').textContent = 'undefined (β = ∞)';
+    $('rd-chi-x').textContent = 'undefined (β = ∞)';
+  } else {
+    const ox = refs.order ? refs.order(T) : null;
+    $('rd-o-x').textContent = ox === null ? '—'
+      : ox === 0 && exNote ? '0 (L = ∞ only; finite L > 0)' : fmt(ox, 5) + exNote;
+    $('rd-e-x').textContent = refs.e ? fmt(refs.e(T), 5) + exNote : '—';
+    $('rd-c-x').textContent = refs.c ? fmt(refs.c(T), 5) + exNote : '—';
+    $('rd-chi-x').textContent = refs.chi ? fmt(refs.chi(T), 5) : '—';
+  }
 
   const start = Math.min(state.cut, series.k);
   const lat = { geom: state.geom, N };
@@ -298,9 +330,11 @@ function runAnalysis() {
     $('rd-neff').textContent = fmt(r.nEff, 3);
     $('rd-o').textContent = fmtErr(r.order);
     $('rd-e').textContent = fmtErr(r.e);
-    $('rd-c').textContent = fmtErr(r.c);
-    $('rd-chi').textContent = fmtErr(r.chi);
-    $('rd-note').textContent = r.reliable
+    $('rd-c').textContent = r.zeroT ? '— (T = 0)' : fmtErr(r.c);
+    $('rd-chi').textContent = r.zeroT ? '— (T = 0)' : fmtErr(r.chi);
+    $('rd-note').textContent = r.zeroT
+      ? 'Zero-temperature mode: a quench, not an equilibrium average. τ_int and errors describe the relaxation only.'
+      : r.reliable
       ? `Errors: binned jackknife, ${r.nBins} bins of ${fmtInt(r.binLen)} sweeps (≥ 5 τ_int).`
       : `⚠ Run too short for its autocorrelation time (τ ≈ ${fmt(r.tauMax, 3)} sweeps): only ${r.nBins} bins, so the error bars are unreliable. Keep running.`;
   }
@@ -333,8 +367,9 @@ function renderTimeSeries() {
   plotTsO.axes({ yTicks: [-1, -0.5, 0, 0.5, 1] });
   plotTsO.rect('cut', 0, Math.min(state.cut, tMax), -1.05, 1.05, { fill: 'var(--grid)' });
   plotTsO.line('zero', [0, tMax], [0, 0], { width: 1, color: 'var(--grid)' });
-  if (refs.order) {
-    const v = refs.order(state.T);
+  const vOrd = refs.order ? refs.order(state.T) : NaN; // NaN at T = 0
+  if (isFinite(vOrd)) {
+    const v = vOrd;
     plotTsO.line('ex+', [0, tMax], [v, v], { dash: '5 4', width: 1, color: 'var(--muted)' });
     if (mode.order !== 'm') plotTsO.line('ex-', [0, tMax], [-v, -v], { dash: '5 4', width: 1, color: 'var(--muted)' });
     else plotTsO.remove('ex-');
@@ -343,7 +378,9 @@ function renderTimeSeries() {
 
   let lo = Infinity, hi = -Infinity;
   for (const v of es) { if (v < lo) lo = v; if (v > hi) hi = v; }
-  const exE = refs.e ? refs.e(state.T) : null;
+  let exE = refs.e ? refs.e(state.T) : NaN;
+  if (!(state.T > 0)) exE = groundStateEnergy(state.geom, state.J, state.h) ?? NaN; // T = 0: ground state
+  if (!isFinite(exE)) exE = null;
   if (exE !== null) { lo = Math.min(lo, exE); hi = Math.max(hi, exE); }
   if (!isFinite(lo)) { lo = -2; hi = 0; }
   const pad = Math.max(0.02, 0.08 * (hi - lo));
@@ -376,7 +413,10 @@ function scanSettings() {
   const init = state.scanInit === 'ordered' ? orderedInit(state.geom, state.J, state.h) : 'random';
   return { L: sL, N: nSpins(sL), Ts, nEq, nMeas, init };
 }
-function SIZES_FOR(geom) { return geom === 'chain' ? SIZES_1D : SIZES_2D; }
+function SIZES_FOR(geom) {
+  const d = GEOMETRIES[geom].dim;
+  return d === 1 ? SIZES_1D : d === 3 ? SIZES_3D : SIZES_2D;
+}
 
 function startScan() {
   stopScan();
@@ -530,7 +570,7 @@ function renderScan() {
   $('scan-caption').innerHTML =
     `Dots: Monte Carlo, error bars ±1σ (binned jackknife). Filled: latest run; hollow: earlier runs. ` +
     `Large grey rings: points whose run was too short for their autocorrelation time (fewer than 8 bins of ≥ 5 τ_int); trust those error bars less. ` +
-    `Dashed curve: ${rk.replace('Exact reference: ', '').replace(/\.$/, '')}${refs.Tc ? '; dotted vertical: exact T_c' : ''}. Thin vertical line: the live T. ` +
+    `Dashed curve: ${rk.replace('Exact reference: ', '').replace(/\.$/, '')}${refs.Tc ? (refs.TcExact ? '; dotted vertical: exact T_c' : '; dotted vertical: reference T_c (high-precision Monte Carlo, L = ∞)') : ''}. Thin vertical line: the live T. ` +
     `Susceptibility shown: ${CHI_LABEL[mode.chi]}.`;
 }
 
@@ -582,7 +622,13 @@ function renderChecks() {
 
   // T → 0
   const e0 = groundStateEnergy(run.geom, run.J, run.h);
-  if (e0 !== null) {
+  // A T → 0 test needs T_min well below the coupling scale: T_cold = z|J|/4
+  // (1.0 square, 1.5 cubic/triangular, 0.5 chain), or |h|/2 when J = 0.
+  const Tcold = run.J !== 0 ? (GEOMETRIES[run.geom].z * Math.abs(run.J)) / 4 : Math.abs(run.h) / 2;
+  if (e0 !== null && lo.T > Tcold) {
+    add(`T → 0: E/N at the lowest T = ${fmt(lo.T, 3)}`, fmt(e0, 4) + ' (ground state)', fmtErr(lo.p.e),
+      `<span class="muted">info: lowest T too warm for a T → 0 test (scan down to T ≤ ${fmt(Tcold, 2)})</span>`);
+  } else if (e0 !== null) {
     const d = lo.p.e.value - e0;
     const within1 = Math.abs(d) < 0.01 * Math.max(1, Math.abs(e0));
     const within3s = Math.abs(d) < 3 * (lo.p.e.err || 0);
@@ -620,7 +666,7 @@ function renderChecks() {
     const mode = observableMode(run.geom, run.J, run.h);
     const keyPk = mode.chi === 'connAbs' ? 'chi' : 'c';
     const { T: Tp, edge } = peakT(run, keyPk);
-    add(`T_c from the ${keyPk === 'chi' ? "χ'" : 'C'} peak (${sizeLabel(run)}; reliable points only)`, `${fmt(Tc, 5)} (L = ∞)`,
+    add(`T_c from the ${keyPk === 'chi' ? "χ'" : 'C'} peak (${sizeLabel(run)}; reliable points only)`, `${fmt(Tc, 5)} (L = ∞${refs.TcExact ? '' : ', MC estimate'})`,
       isFinite(Tp) ? `${fmt(Tp, 4)} (shift ${Tp >= Tc ? '+' : ''}${fmt(Tp - Tc, 2)})${edge ? ', at the edge of the T range' : ''}` : '—',
       edge ? verdict(false, '', '✗ peak at the range edge: widen the T range')
         : verdict(Math.abs(Tp - Tc) < 0.1 * Tc, '✓ finite-size shift (∝ 1/L)', '✗ far off: refine the T grid or lengthen runs'));
@@ -697,12 +743,24 @@ function setGroup(id, v) {
 function updateLabels() {
   const L = sizeL();
   const chain = state.geom === 'chain';
-  $('lab-L').textContent = chain ? 'N — spins in the ring' : 'L — linear size (N = L²)';
+  const cubic = state.geom === 'cubic';
+  $('lab-L').textContent = chain ? 'N — spins in the ring' : cubic ? 'L — linear size (N = L³)' : 'L — linear size (N = L²)';
   $('out-L').textContent = chain ? fmtInt(L) : `${L}`;
   const sL = SIZES_FOR(state.geom)[+$('ctl-sL').value];
   $('lab-sL').textContent = chain ? 'N — spins (scan)' : 'L — linear size (scan)';
   $('out-sL').textContent = fmtInt(sL);
-  $('out-T').textContent = state.T.toFixed(2);
+  // z-slice viewer (cubic only)
+  $('slice-wrap').hidden = !cubic;
+  if (cubic) {
+    state.zs = Math.min(state.zs, L - 1);
+    $('ctl-zs').max = String(L - 1);
+    $('ctl-zs').value = String(state.zs);
+    $('out-zs').textContent = `${state.zs} / ${L - 1}`;
+  }
+  // zero-temperature mode label
+  const zeroT = !(state.T > 0);
+  $('out-T').textContent = zeroT ? '0 (T=0 mode)' : state.T.toFixed(2);
+  $('t0-note').hidden = !zeroT;
   $('out-h').textContent = state.h.toFixed(2);
   $('out-speed').textContent = state.speed;
   $('out-cut').textContent = fmtInt(state.cut);
@@ -711,7 +769,21 @@ function updateLabels() {
 }
 
 bindGroup('grp-geom', (v) => {
+  if (v === state.geom) return;
+  // remember slider positions per lattice; restore (or default) for the new one
+  state.LidxBy[state.geom] = state.Lidx;
+  state.sLidxBy[state.geom] = +$('ctl-sL').value;
+  const dOld = GEOMETRIES[state.geom].dim, dNew = GEOMETRIES[v].dim;
   state.geom = v;
+  state.Lidx = state.LidxBy[v];
+  $('ctl-L').value = String(state.Lidx);
+  $('ctl-sL').value = String(state.sLidxBy[v]);
+  // move the scan T range only if it still sits at the old default
+  const [a0, b0] = DEFAULT_TRANGE[dOld], [a1, b1] = DEFAULT_TRANGE[dNew];
+  if (+$('ctl-tmin').value === a0 && +$('ctl-tmax').value === b0) {
+    $('ctl-tmin').value = a1.toFixed(1); $('ctl-tmax').value = b1.toFixed(1);
+  }
+  if (v === 'cubic') state.zs = Math.floor(sizeL() / 2);
   if (state.init === 'neel' && !GEOMETRIES[v].bipartite) { state.init = 'random'; setGroup('grp-init', 'random'); }
   updateLabels(); reset(); renderScan(); renderChecks(); scheduleAnalysis(true);
 });
@@ -721,6 +793,7 @@ bindGroup('grp-sinit', (v) => { state.scanInit = v; });
 
 $('ctl-L').addEventListener('input', () => { state.Lidx = +$('ctl-L').value; updateLabels(); reset(); scheduleAnalysis(true); });
 $('ctl-sL').addEventListener('input', () => { updateLabels(); renderScan(); });
+$('ctl-zs').addEventListener('input', () => { state.zs = +$('ctl-zs').value; updateLabels(); renderLattice(false); });
 $('ctl-T').addEventListener('input', () => { state.T = +$('ctl-T').value; updateLabels(); paramsChanged(); });
 $('ctl-h').addEventListener('input', () => { state.h = +$('ctl-h').value; updateLabels(); paramsChanged(); renderChecks(); });
 $('ctl-speed').addEventListener('input', () => { state.speed = +$('ctl-speed').value; updateLabels(); });

@@ -63,6 +63,16 @@
       </span>
     </div>
     <div id="lattice-wrap"><canvas id="lattice" aria-label="Spin configuration"></canvas></div>
+    <div class="ctl" id="slice-wrap" hidden style="max-width:520px; margin:12px auto 0">
+      <label for="ctl-zs">z-slice shown (the other slices are simulated too)</label>
+      <div class="row"><input type="range" id="ctl-zs" min="0" max="15" step="1" value="0"><output id="out-zs">0</output></div>
+    </div>
+    <p class="small" id="t0-note" hidden style="margin:12px 0 0">
+      <strong>Zero-temperature mode (T = 0, β = ∞).</strong> Only moves with $\Delta E \le 0$
+      are accepted ($\Delta E = 0$ moves always). This is a quench toward a local energy
+      minimum, <em>not</em> canonical sampling. It can freeze in metastable states (stripes,
+      domain walls). $C$ and $\chi$ are undefined at $\beta = \infty$ and are not shown.
+    </p>
     <div class="readout-strip">
       <span>t = <span id="ro-t">0</span> sweeps</span>
       <span><span id="ro-o-name">m</span> = <span id="ro-o">–</span></span>
@@ -80,6 +90,7 @@
           <button data-v="chain" aria-pressed="false">1D chain</button>
           <button data-v="square" aria-pressed="true">square</button>
           <button data-v="triangular" aria-pressed="false">triangular</button>
+          <button data-v="cubic" aria-pressed="false" title="3D simple cubic, L×L×L, periodic; shown one z-slice at a time">simple cubic (3D)</button>
         </div>
       </div>
       <div class="ctl">
@@ -96,7 +107,7 @@
       </div>
       <div class="ctl">
         <label for="ctl-T">T — temperature [|J|/k_B]</label>
-        <div class="row"><input type="range" id="ctl-T" min="0.05" max="6" step="0.01" value="2.3"><output id="out-T">2.30</output></div>
+        <div class="row"><input type="range" id="ctl-T" min="0" max="6" step="0.01" value="2.3"><output id="out-T">2.30</output></div>
       </div>
       <div class="ctl">
         <label for="ctl-h">h — external field [|J|]</label>
@@ -271,7 +282,9 @@
     <p><strong>Bookkeeping.</strong> One <em>sweep</em> = $N$ attempted flips; all times
     are in sweeps. The neighbour sum takes only $z+1$ values ($z$ = number of neighbours),
     so the $2(z+1)$ acceptance probabilities are tabulated once per $T$ (10 for the
-    square lattice). Energy and magnetisation are updated incrementally with integer
+    square lattice; 14 for the simple cubic lattice, whose neighbour sum takes the
+    $2d+1 = 7$ values $-6,\dots,6$). At $T = 0$ the table holds the $\beta\to\infty$
+    limit (1 for $\Delta E \le 0$, 0 otherwise), so no $e^{-\Delta E/0}$ is ever computed. Energy and magnetisation are updated incrementally with integer
     arithmetic, so they cannot drift. One exception: at $J = h = 0$ every $\Delta E = 0$, so
     plain Metropolis would accept every move. The chain would then be periodic ($M$
     changes by exactly $\pm2$ per attempt) and per-sweep samples would see only half the

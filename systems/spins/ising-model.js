@@ -23,41 +23,59 @@ export const SPIN = 1;
 //   even y: neighbors (x±1,y), (x-1,y±1), (x,y±1)
 //   odd  y: neighbors (x±1,y), (x,y±1),   (x+1,y±1)
 // It is not bipartite, so an antiferromagnet on it is frustrated (w4.pdf p.1).
+// Simple cubic: L×L×L, 6 neighbours (±x, ±y, ±z), bipartite; site index
+// i = (z·L + y)·L + x, so z-slice k is the contiguous block [k L², (k+1) L²).
 export const GEOMETRIES = {
   chain:      { z: 2, dim: 1, bipartite: true,  label: '1D chain' },
   square:     { z: 4, dim: 2, bipartite: true,  label: '2D square' },
   triangular: { z: 6, dim: 2, bipartite: false, label: '2D triangular' },
+  cubic:      { z: 6, dim: 3, bipartite: true,  label: '3D simple cubic' },
 };
 
-// L = linear size (chain: L spins; 2D: L×L spins). L must be even so that
-// the periodic Néel state exists and the triangular row parity wraps.
+// L = linear size (chain: L spins; 2D: L×L; 3D: L×L×L). L must be even so
+// that the periodic Néel state exists and the triangular row parity wraps.
 export function buildLattice(geom, L) {
   const g = GEOMETRIES[geom];
   if (!g) throw new Error(`unknown geometry ${geom}`);
   if (L % 2 || L < 4) throw new Error('L must be even and >= 4');
-  const W = L, H = g.dim === 1 ? 1 : L;
-  const N = W * H, z = g.z;
+  const W = L, H = g.dim === 1 ? 1 : L, D = g.dim === 3 ? L : 1;
+  const N = W * H * D, z = g.z;
   const nbr = new Int32Array(N * z);
   const sub = g.bipartite ? new Int8Array(N) : null; // sublattice sign ±1
-  const id = (x, y) => (((y % H) + H) % H) * W + (((x % W) + W) % W);
-  for (let y = 0; y < H; y++) {
-    for (let x = 0; x < W; x++) {
-      const i = y * W + x, o = i * z;
-      if (geom === 'chain') {
-        nbr[o] = id(x - 1, 0); nbr[o + 1] = id(x + 1, 0);
-      } else if (geom === 'square') {
-        nbr[o] = id(x - 1, y); nbr[o + 1] = id(x + 1, y);
-        nbr[o + 2] = id(x, y - 1); nbr[o + 3] = id(x, y + 1);
-      } else {
-        const dx = y % 2 ? 0 : -1;
-        nbr[o] = id(x - 1, y); nbr[o + 1] = id(x + 1, y);
-        nbr[o + 2] = id(x + dx, y - 1); nbr[o + 3] = id(x + dx + 1, y - 1);
-        nbr[o + 4] = id(x + dx, y + 1); nbr[o + 5] = id(x + dx + 1, y + 1);
+  const wrap = (a, n) => ((a % n) + n) % n;
+  const id = (x, y, zc = 0) => (wrap(zc, D) * H + wrap(y, H)) * W + wrap(x, W);
+  for (let zc = 0; zc < D; zc++) {
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        const i = (zc * H + y) * W + x, o = i * z;
+        if (geom === 'cubic') {
+          nbr[o] = id(x - 1, y, zc); nbr[o + 1] = id(x + 1, y, zc);
+          nbr[o + 2] = id(x, y - 1, zc); nbr[o + 3] = id(x, y + 1, zc);
+          nbr[o + 4] = id(x, y, zc - 1); nbr[o + 5] = id(x, y, zc + 1);
+          sub[i] = (x + y + zc) % 2 ? -1 : 1;
+        } else {
+          fill2D(i, o, x, y);
+        }
       }
-      if (sub) sub[i] = (x + y) % 2 ? -1 : 1;
     }
   }
-  return { geom, L, W, H, N, z, nbr, sub, nBonds: (N * z) / 2 };
+  return { geom, L, W, H, D, N, z, nbr, sub, nBonds: (N * z) / 2 };
+
+  // chain / square / triangular (D = 1)
+  function fill2D(i, o, x, y) {
+    if (geom === 'chain') {
+      nbr[o] = id(x - 1, 0); nbr[o + 1] = id(x + 1, 0);
+    } else if (geom === 'square') {
+      nbr[o] = id(x - 1, y); nbr[o + 1] = id(x + 1, y);
+      nbr[o + 2] = id(x, y - 1); nbr[o + 3] = id(x, y + 1);
+    } else {
+      const dx = y % 2 ? 0 : -1;
+      nbr[o] = id(x - 1, y); nbr[o + 1] = id(x + 1, y);
+      nbr[o + 2] = id(x + dx, y - 1); nbr[o + 3] = id(x + dx + 1, y - 1);
+      nbr[o + 4] = id(x + dx, y + 1); nbr[o + 5] = id(x + dx + 1, y + 1);
+    }
+    if (sub) sub[i] = (x + y) % 2 ? -1 : 1;
+  }
 }
 
 // init: 'up' | 'down' | 'random' | 'neel' (checkerboard; bipartite only)
@@ -134,6 +152,13 @@ export function deltaETable(z, J, h) {
 // of the allowed M values). There we accept with probability 1/2 instead —
 // the heat-bath rule at ΔE = 0 — which keeps detailed balance and makes the
 // chain aperiodic. Whenever some ΔE ≠ 0, rejections already break the period.
+//
+// T = 0 (zero-temperature mode): β = ∞, so min(1, e^{-βΔE}) is taken as its
+// limit: 1 for ΔE ≤ 0 (ΔE = 0 moves included, the usual convention), 0 for
+// ΔE > 0. No exp(-ΔE/0) is ever evaluated, so the table has no NaN. This is a
+// quench toward a (possibly local) energy minimum, not equilibrium sampling.
+// T < 0 or a non-number is treated as T = 0 (negative temperatures are not
+// offered on this page).
 export function acceptanceTable(z, J, h, T) {
   const dE = deltaETable(z, J, h);
   const a = new Float64Array(dE.length);
@@ -158,6 +183,7 @@ export function createSim(lat, { J, h, T, init = 'random', seed = 1 }) {
 
 // Change J, h or T in place, keeping the current configuration.
 export function setParams(sim, { J = sim.J, h = sim.h, T = sim.T }) {
+  T = T > 0 ? T : 0; // clamp: negative / NaN → zero-temperature mode
   sim.J = J; sim.h = h; sim.T = T;
   sim.acc = acceptanceTable(sim.lat.z, J, h, T);
 }
@@ -277,16 +303,19 @@ export function analyzeSeries(rec, lat, { J, h, T }, start = 0, end = rec.k ?? r
   const cols = { e, e2, m, am, m2, ams };
   const jk = (f) => binnedJackknife(cols, f, binLen);
   const eRes = jk((q) => q.e);
-  const cRes = jk((q) => beta * beta * N * (q.e2 - q.e * q.e));
   const oRes = jk((q) => q[mode.order]);
+  // C = β²<δE²> and χ = β<δM²> need a finite β: undefined in zero-T mode.
+  const zeroT = !(T > 0);
+  const undef = { value: NaN, err: NaN, nBins: 0 };
+  const cRes = zeroT ? undef : jk((q) => beta * beta * N * (q.e2 - q.e * q.e));
   const chiF = {
     connAbs: (q) => beta * N * (q.m2 - q.am * q.am),
     full: (q) => beta * N * q.m2,
     conn: (q) => beta * N * (q.m2 - q.m * q.m),
   }[mode.chi];
-  const chiRes = jk(chiF);
+  const chiRes = zeroT ? undef : jk(chiF);
   return {
-    ok: true, n, mode, T, beta,
+    ok: true, n, mode, T, beta, zeroT,
     e: eRes, c: cRes, order: oRes, chi: chiRes,
     tauE: tauE.tau, tauO: tauO.tau, tauMax,
     nEff: n / (2 * tauMax), binLen, nBins: Math.floor(n / binLen), reliable,
@@ -302,6 +331,11 @@ export function analyzeSeries(rec, lat, { J, h, T }, start = 0, end = rec.k ?? r
 export const ONSAGER_TC = 2 / Math.log(1 + Math.SQRT2); // 2.269185… J/k_B
 // 2D triangular lattice ferromagnet, h = 0: T_c = 4J / ln 3 (Houtappel 1950).
 export const TRIANGULAR_TC = 4 / Math.log(3); // 3.640957… J/k_B
+// 3D simple cubic, h = 0: no exact solution. Monte Carlo + finite-size
+// scaling gives K_c = J/k_B T_c = 0.2216546(10) (Blöte, Luijten, Heringa
+// 1995, arXiv:cond-mat/9509016), so T_c = 4.51152… J/k_B.
+export const CUBIC_KC = 0.2216546;
+export const CUBIC_TC = 1 / CUBIC_KC;
 
 export function onsagerM(T, J = 1) {
   if (T >= ONSAGER_TC * J) return 0;
@@ -380,8 +414,19 @@ export function freeExact(N, h, T) {
 }
 
 // Exact references available for the current model, as functions of T.
-// Returns { kind, e?, c?, order?, chi?, Tc? } (each a function T -> number).
+// Returns { kind, e?, c?, order?, chi?, Tc?, TcExact? } (each a function
+// T -> number). All functions return NaN for T <= 0 (zero-temperature mode)
+// instead of evaluating 1/0; the T = 0 energy is groundStateEnergy().
 export function exactReferences(geom, N, J, h) {
+  const refs = exactReferencesRaw(geom, N, J, h);
+  for (const k of ['e', 'c', 'order', 'chi']) {
+    const f = refs[k];
+    if (f) refs[k] = (T) => (T > 0 ? f(T) : NaN);
+  }
+  return refs;
+}
+
+function exactReferencesRaw(geom, N, J, h) {
   const mode = observableMode(geom, J, h);
   if (J === 0) {
     return {
@@ -413,10 +458,15 @@ export function exactReferences(geom, N, J, h) {
       order: (T) => onsagerM(T, Ja),
       chi: null,
       Tc: ONSAGER_TC * Ja,
+      TcExact: true,
     };
   }
   if (geom === 'triangular' && h === 0 && J > 0) {
-    return { kind: 'triangular ferromagnet', Tc: TRIANGULAR_TC * J };
+    return { kind: 'triangular ferromagnet', Tc: TRIANGULAR_TC * J, TcExact: true };
+  }
+  if (geom === 'cubic' && h === 0) {
+    // bipartite: the antiferromagnet maps onto the ferromagnet, same T_c
+    return { kind: '3D simple cubic (T_c from Monte Carlo; no exact solution)', Tc: CUBIC_TC * Math.abs(J), TcExact: false };
   }
   return { kind: null };
 }
