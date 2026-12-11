@@ -9,7 +9,7 @@ import { cssColor } from './chainview.js';
 import {
   GEOMETRIES, observableMode, ORDER_LABEL, ORDER_TEX, CHI_LABEL,
   analyzeSeries, exactReferences, groundStateEnergy, orderedInit,
-} from './ising-model.js?v=20261211b'; // version tag: see ising.html
+} from './ising-model.js?v=20261211c'; // version tag: see ising.html
 
 const $ = (id) => document.getElementById(id);
 const fmtInt = (n) => n.toLocaleString('en-US');
@@ -60,7 +60,7 @@ const nSpins = (L, geom = state.geom) => L ** GEOMETRIES[geom].dim;
 const latInfo = () => ({ geom: state.geom, N: nSpins(sizeL()) });
 
 // ---------------- live worker ----------------
-const WORKER_URL = new URL('./ising-worker.js?v=20261211b', import.meta.url); // version tag: see ising.html
+const WORKER_URL = new URL('./ising-worker.js?v=20261211c', import.meta.url); // version tag: see ising.html
 const worker = new Worker(WORKER_URL, { type: 'module' });
 
 // A failing worker used to be silent (no frames, so no values ever appear).
@@ -82,6 +82,7 @@ let pending = 0; // outstanding requests to the worker
 let playing = false;
 let spins = null;
 let lastAcc = NaN;
+let lastTrackedM = null; // worker's incrementally tracked M for the current spins
 
 const series = {
   cap: 0, k: 0, B: null, M: null, Ms: null, A: null,
@@ -138,6 +139,9 @@ worker.onmessage = (ev) => {
   pending--;
   if (msg.tag.simId !== simId) { if (playing) requestAnimationFrame(tick); return; }
   spins = msg.spins;
+  // M tracked by the worker at the moment of this snapshot (any epoch: the
+  // last recorded sweep ends exactly at the snapshot). None for a fresh init.
+  lastTrackedM = msg.rec && msg.rec.M.length ? msg.rec.M[msg.rec.M.length - 1] : null;
   if (msg.rec && msg.tag.epoch === epoch) {
     const n = msg.rec.B.length;
     let a = 0;
@@ -288,6 +292,30 @@ function renderStrip() {
     $('ro-acc').textContent = isFinite(lastAcc) ? lastAcc.toFixed(3) : '–';
   } else {
     $('ro-o').textContent = '–'; $('ro-e').textContent = '–'; $('ro-acc').textContent = '–';
+  }
+  renderAbsM();
+}
+
+// |M| = |Σ s_i| as an independent sanity check: recounted from the spins of
+// this frame and compared with the M the worker tracks incrementally (±2 per
+// accepted flip). With s_i = ±1 it must also obey |M| ≤ N and M ≡ N (mod 2).
+function renderAbsM() {
+  const N = spins.length;
+  let M = 0;
+  for (let i = 0; i < N; i++) M += spins[i];
+  const absM = Math.abs(M);
+  $('ro-absM').textContent = `${fmtInt(absM)} / ${fmtInt(N)}`;
+  const problems = [];
+  if (absM > N) problems.push('|M| > N');
+  if ((((M - N) % 2) + 2) % 2 !== 0) problems.push('parity of M ≠ parity of N');
+  if (lastTrackedM !== null && lastTrackedM !== M) problems.push(`recount ${M} ≠ tracked ${lastTrackedM}`);
+  const chk = $('ro-absM-chk');
+  if (problems.length) {
+    chk.textContent = `⚠ ${problems.join('; ')}`;
+    chk.className = 'warn';
+  } else {
+    chk.textContent = lastTrackedM === null ? '(recount)' : '✓ recount = tracked';
+    chk.className = 'muted';
   }
 }
 

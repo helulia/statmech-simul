@@ -7,7 +7,7 @@
 
 import {
   buildLattice, createSim, setParams, runSweeps, newRecord, analyzeSeries, deriveSeed,
-} from './ising-model.js?v=20261211b'; // version tag: see ising.html
+} from './ising-model.js?v=20261211c'; // version tag: see ising.html
 
 let sim = null;
 
