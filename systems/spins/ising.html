@@ -181,6 +181,7 @@
             <tr><td>⟨E⟩/N</td><td id="rd-e">–</td><td id="rd-e-x">–</td></tr>
             <tr><td>C/N = β²⟨δE²⟩/N</td><td id="rd-c">–</td><td id="rd-c-x">–</td></tr>
             <tr><td id="rd-chi-name">χ/N</td><td id="rd-chi">–</td><td id="rd-chi-x">–</td></tr>
+            <tr title="Random numbers this run has drawn from its own xoshiro128** stream (whole run, including equilibration and earlier parameter settings). The run stops at the cap, so it can never reach numbers belonging to another stream."><td>random numbers drawn (whole run)</td><td id="rd-rng">–</td><td class="muted">cap 2<sup>50</sup> ≈ 1.1×10<sup>15</sup></td></tr>
           </tbody>
         </table>
         <p class="small muted" style="margin:10px 0 0" id="rd-note">
@@ -192,8 +193,11 @@
 
   <!-- ============ temperature scan ============ -->
   <h2>Temperature scan</h2>
-  <p class="muted" style="max-width:68ch">Each temperature is an independent run (own seed
-  derived from the seed above, same lattice type, $J$ and $h$): equilibrate, then measure.
+  <p class="muted" style="max-width:68ch">Each temperature is an independent run (same
+  lattice type, $J$ and $h$; its own random-number stream of the seed above, sharing no
+  random numbers with any other point or with the live lattice): equilibrate, then measure.
+  Run lengths are capped at $10^6$ equilibration and $2\times10^5$ measurement sweeps per
+  temperature.
   Points appear as they finish. Run several sizes $L$ to see the transition sharpen.
   Up to four runs are kept for comparison. Below $T_c$ a <em>random</em> start can freeze
   into a stripe state: two straight domain walls wrapping around the periodic box, which
@@ -219,8 +223,8 @@
       <div class="ctl">
         <label for="ctl-neq">sweeps: equilibrate / measure</label>
         <div class="row">
-          <input type="number" id="ctl-neq" value="1000" min="0" step="100">
-          <input type="number" id="ctl-nmeas" value="5000" min="100" step="500">
+          <input type="number" id="ctl-neq" value="1000" min="0" max="1000000" step="100" title="at most 1,000,000">
+          <input type="number" id="ctl-nmeas" value="5000" min="100" max="200000" step="500" title="at most 200,000">
         </div>
       </div>
       <div class="ctl">
@@ -296,6 +300,25 @@
     error) and correlated samples. Equilibration bias is removed by the cutoff, and the
     correlations are handled by binning into blocks longer than the integrated
     autocorrelation time $\tau_\text{int}$.</p>
+    <p><strong>Random numbers, and their limits.</strong> The run is driven by the
+    pseudorandom generator xoshiro128** (Blackman &amp; Vigna, <em>ACM Trans. Math.
+    Softw.</em> 47(4), 2021). It is deterministic, so a seed reproduces a run exactly. Its
+    sequence repeats only after $2^{128}-1 \approx 3.4\times10^{38}$ numbers, and it can
+    jump ahead by exactly $2^{64}$ numbers. That gives every run its own
+    <em>stream</em>: the live lattice uses stream 0 of the seed, scan temperature $i$ uses
+    stream $i+1$. Streams are separate blocks of $2^{64}\approx1.8\times10^{19}$
+    consecutive numbers. To make sure no run ever reaches a neighbour's numbers, each run
+    stops after $2^{50}\approx1.1\times10^{15}$ numbers (at most $2N$ per sweep). At the
+    ~$10^7$ numbers per second a browser manages, that is years of continuous running, even on the
+    largest lattice, so in practice the limits
+    you meet are the series length and the scan caps. Runs with <em>different</em> seeds
+    start at unrelated points of the cycle, so an overlap between them is not excluded by
+    construction. But even a thousand runs that each use the full cap overlap with
+    probability below $10^{-17}$. What a generator cannot
+    guarantee: its numbers are not truly random. xoshiro128** passes the standard
+    statistical test suites its authors applied; it is not a cryptographic generator.
+    A defect that mattered for the Ising model should show up as disagreement with the
+    exact results in the Checks table.</p>
   </section>
 
   <section class="prose" id="explain" style="margin-top:40px">
@@ -307,6 +330,6 @@
      update a browser could mix new HTML with old JS. Bump the SAME tag here, in
      ising.js (import + worker URL ×2) and in ising-worker.js whenever any
      ising*.js file changes. -->
-<script type="module" src="./ising.js?v=20261211c"></script>
+<script type="module" src="./ising.js?v=20261211d"></script>
 </body>
 </html>

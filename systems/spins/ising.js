@@ -9,7 +9,8 @@ import { cssColor } from './chainview.js';
 import {
   GEOMETRIES, observableMode, ORDER_LABEL, ORDER_TEX, CHI_LABEL,
   analyzeSeries, exactReferences, groundStateEnergy, orderedInit,
-} from './ising-model.js?v=20261211c'; // version tag: see ising.html
+  RNG_DRAW_CAP, RNG_NAME,
+} from './ising-model.js?v=20261211d'; // version tag: see ising.html
 
 const $ = (id) => document.getElementById(id);
 const fmtInt = (n) => n.toLocaleString('en-US');
@@ -25,6 +26,12 @@ const DEFAULT_SCAN_LIDX = { chain: 4, square: 4, triangular: 4, cubic: 2 };
 const DEFAULT_TRANGE = { 1: [1.0, 4.0], 2: [1.0, 4.0], 3: [3.0, 6.0] };
 const QUENCH_T = 1.0;           // quench target temperature [|J|]
 const MAX_SERIES = 200000;      // sweeps kept in the live time series
+// Scan run-length caps (per temperature). nMeas ≤ MAX_SERIES keeps a point's
+// series the same size as the live one; with the largest lattice (32³) a
+// capped point draws ≤ 2N(nEq+nMeas) ≈ 8e10 random numbers, far below the
+// per-run cap RNG_DRAW_CAP = 2^50 (checked again in the worker).
+const MAX_NEQ = 1000000;
+const MAX_NMEAS = MAX_SERIES;
 const KYMO_ROWS = 300;          // rows of the 1D space-time picture
 const MAX_RUNS = 4;             // scan runs kept for comparison
 
@@ -60,7 +67,7 @@ const nSpins = (L, geom = state.geom) => L ** GEOMETRIES[geom].dim;
 const latInfo = () => ({ geom: state.geom, N: nSpins(sizeL()) });
 
 // ---------------- live worker ----------------
-const WORKER_URL = new URL('./ising-worker.js?v=20261211c', import.meta.url); // version tag: see ising.html
+const WORKER_URL = new URL('./ising-worker.js?v=20261211d', import.meta.url); // version tag: see ising.html
 const worker = new Worker(WORKER_URL, { type: 'module' });
 
 // A failing worker used to be silent (no frames, so no values ever appear).
@@ -83,6 +90,10 @@ let playing = false;
 let spins = null;
 let lastAcc = NaN;
 let lastTrackedM = null; // worker's incrementally tracked M for the current spins
+let rngInfo = null;      // { draws, stream, capped } of the live run's random-number stream
+const CAP_NOTE = `Random-number cap reached: this run has used its budget of 2^50 ≈ ${(RNG_DRAW_CAP).toExponential(2)} draws ` +
+  'from its own stream, so it stops here rather than risk reusing numbers. Change the seed for a statistically new run ' +
+  '(reset with the same seed replays this run exactly).';
 
 const series = {
   cap: 0, k: 0, B: null, M: null, Ms: null, A: null,
@@ -139,6 +150,7 @@ worker.onmessage = (ev) => {
   pending--;
   if (msg.tag.simId !== simId) { if (playing) requestAnimationFrame(tick); return; }
   spins = msg.spins;
+  rngInfo = { draws: msg.draws, stream: msg.stream, capped: msg.capped };
   // M tracked by the worker at the moment of this snapshot (any epoch: the
   // last recorded sweep ends exactly at the snapshot). None for a fresh init.
   lastTrackedM = msg.rec && msg.rec.M.length ? msg.rec.M[msg.rec.M.length - 1] : null;
@@ -146,12 +158,13 @@ worker.onmessage = (ev) => {
     const n = msg.rec.B.length;
     let a = 0;
     for (let i = 0; i < n; i++) a += msg.rec.A[i];
-    lastAcc = a / (n * spins.length);
+    if (n > 0) lastAcc = a / (n * spins.length);
     if (!series.push(msg.rec)) {
       stopPlay();
       $('rd-note').textContent = `Series full (${fmtInt(MAX_SERIES)} sweeps): reset or change a parameter to continue.`;
     }
   }
+  if (msg.capped) { stopPlay(); $('rd-note').textContent = CAP_NOTE; }
   renderLattice(true);
   renderStrip();
   renderTimeSeries();
@@ -164,6 +177,7 @@ function tick() {
   requestSweeps(state.speed);
 }
 function startPlay() {
+  if (rngInfo?.capped) { $('rd-note').textContent = CAP_NOTE; return; }
   playing = true;
   $('btn-play').textContent = '⏸ pause';
   requestAnimationFrame(tick);
@@ -294,6 +308,17 @@ function renderStrip() {
     $('ro-o').textContent = '–'; $('ro-e').textContent = '–'; $('ro-acc').textContent = '–';
   }
   renderAbsM();
+  renderRng();
+}
+
+// Random numbers drawn by the live run so far, against its cap.
+function renderRng() {
+  if (!rngInfo) return;
+  const { draws, stream, capped } = rngInfo;
+  const frac = draws / RNG_DRAW_CAP;
+  $('rd-rng').textContent = `${draws < 1e6 ? fmtInt(draws) : draws.toExponential(2)} (stream ${stream})` +
+    (capped ? ' — cap reached' : frac >= 1e-4 ? ` — ${(100 * frac).toPrecision(2)}% of cap` : '');
+  $('rd-rng').className = capped ? 'warn' : '';
 }
 
 // |M| = |Σ s_i| as an independent sanity check: recounted from the spins of
@@ -381,6 +406,7 @@ function runAnalysis() {
       ? `Errors: binned jackknife, ${r.nBins} bins of ${fmtInt(r.binLen)} sweeps (≥ 5 τ_int).`
       : `⚠ Run too short for its autocorrelation time (τ ≈ ${fmt(r.tauMax, 3)} sweeps): only ${r.nBins} bins, so the error bars are unreliable. Keep running.`;
   }
+  if (rngInfo?.capped) $('rd-note').textContent = `${CAP_NOTE} ${$('rd-note').textContent}`;
   analysisCost = performance.now() - t0;
 }
 
@@ -449,8 +475,11 @@ function scanSettings() {
   if (!(tmin > 0)) tmin = 0.05;
   if (!(tmax > tmin)) tmax = tmin + 1;
   const npts = Math.max(2, Math.min(200, Math.round(+$('ctl-npts').value) || 31));
-  const nEq = Math.max(0, Math.round(+$('ctl-neq').value) || 0);
-  const nMeas = Math.max(100, Math.round(+$('ctl-nmeas').value) || 5000);
+  // Run-length caps: clamp and write the value actually used back into the box.
+  const nEq = Math.min(MAX_NEQ, Math.max(0, Math.round(+$('ctl-neq').value) || 0));
+  const nMeas = Math.min(MAX_NMEAS, Math.max(100, Math.round(+$('ctl-nmeas').value) || 5000));
+  $('ctl-neq').value = nEq;
+  $('ctl-nmeas').value = nMeas;
   const Ts = [];
   for (let i = 0; i < npts; i++) Ts.push(+(tmin + ((tmax - tmin) * i) / (npts - 1)).toFixed(6));
   const init = state.scanInit === 'ordered' ? orderedInit(state.geom, state.J, state.h) : 'random';
@@ -489,6 +518,10 @@ function startScan() {
       $('scan-progress').textContent =
         `run ${run.id}: ${GEOMETRIES[run.geom].label}, ${sizeLabel(run)}, start ${run.init}: ${done}/${run.Ts.length} temperatures, ${((performance.now() - scanT0) / 1000).toFixed(1)} s`;
       renderScan();
+    } else if (m.type === 'scan-error') {
+      run.status = 'failed';
+      $('scan-progress').textContent = `⚠ scan refused: ${m.message}. Use fewer sweeps or a smaller lattice.`;
+      finishScanWorker();
     } else if (m.type === 'scan-done') {
       run.status = 'done';
       $('scan-progress').textContent += ' — done';

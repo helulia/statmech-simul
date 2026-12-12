@@ -12,7 +12,7 @@
 //
 // NOTE the spin magnitude: ±1 here, ±½ on the CLT / Ensembles / Entropy pages.
 
-import { mulberry32 } from '../../engine/rng.js';
+import { xoshiro128ss, XOSHIRO_STREAM_LENGTH } from '../../engine/rng.js';
 import { autocorrTime, binnedJackknife } from '../../engine/mcstats.js';
 import { binomialPmf } from '../../engine/stats.js';
 
@@ -169,13 +169,32 @@ export function acceptanceTable(z, J, h, T) {
   return a;
 }
 
-export function createSim(lat, { J, h, T, init = 'random', seed = 1 }) {
-  const rng = mulberry32(seed);
+// ---------------------------------------------------------------------------
+// Random numbers. Every run owns one xoshiro128** stream (engine/rng.js): the
+// live lattice is stream 0 of the seed, scan point i is stream i + 1. Streams
+// of one seed are disjoint blocks of 2^64 outputs, so two runs can only share
+// random numbers if one of them draws ≥ 2^64. Each run is therefore capped at
+// RNG_DRAW_CAP draws, far below 2^64 (and below 2^53, where the draw counter
+// stops being exact). One sweep draws at most 2N numbers (site + accept), the
+// random start N more; runSweeps stops before a sweep could cross the cap.
+// Different seeds start at unrelated points of the 2^128 − 1 cycle; K such
+// runs of ≤ RNG_DRAW_CAP draws overlap with probability < K²·2^50 / 2^127.
+export const RNG_DRAW_CAP = 2 ** 50; // ≈ 1.13e15 random numbers per run
+if (!(RNG_DRAW_CAP < XOSHIRO_STREAM_LENGTH && RNG_DRAW_CAP <= 2 ** 53)) throw new Error('RNG_DRAW_CAP too large');
+export const RNG_NAME = 'xoshiro128**';
+export const maxDrawsPerSweep = (lat) => 2 * lat.N;
+// Sweeps this run may still do without risking the cap.
+export function sweepsLeft(sim) {
+  return Math.max(0, Math.floor((RNG_DRAW_CAP - sim.rng.draws()) / maxDrawsPerSweep(sim.lat)));
+}
+// stream: live run 0, scan point i → i + 1 (see above).
+export function createSim(lat, { J, h, T, init = 'random', seed = 1, stream = 0 }) {
+  const rng = xoshiro128ss(seed, stream);
   const s = initSpins(lat, init, rng);
   const sim = {
     lat, s, rng, J, h, T,
     B: bondSum(lat, s), M: magnetization(s), Ms: staggeredMagnetization(lat, s),
-    sweeps: 0, accepted: 0, acc: null,
+    sweeps: 0, accepted: 0, acc: null, capped: false,
   };
   setParams(sim, { J, h, T });
   return sim;
@@ -220,11 +239,15 @@ export function sweep(sim) {
   return a;
 }
 
-// Run n sweeps; if rec is given, store per-sweep B, M, Ms, accepted flips.
+// Run up to n sweeps; if rec is given, store per-sweep B, M, Ms, accepted
+// flips. Never crosses the random-number cap: if fewer than n sweeps are
+// left, it does those, sets sim.capped and returns the number done.
 export function newRecord(n) {
   return { B: new Int32Array(n), M: new Int32Array(n), Ms: new Int32Array(n), A: new Int32Array(n), k: 0 };
 }
 export function runSweeps(sim, n, rec = null) {
+  const left = sweepsLeft(sim);
+  if (n > left) { n = left; sim.capped = true; }
   for (let t = 0; t < n; t++) {
     const a = sweep(sim);
     if (rec) {
@@ -232,14 +255,7 @@ export function runSweeps(sim, n, rec = null) {
       rec.B[k] = sim.B; rec.M[k] = sim.M; rec.Ms[k] = sim.Ms; rec.A[k] = a;
     }
   }
-}
-
-// Seed for the i-th independent run derived from a user seed.
-export function deriveSeed(seed, i) {
-  let x = (seed ^ Math.imul(i + 1, 0x9E3779B1)) >>> 0;
-  x = Math.imul(x ^ (x >>> 16), 0x85EBCA6B);
-  x = Math.imul(x ^ (x >>> 13), 0xC2B2AE35);
-  return (x ^ (x >>> 16)) >>> 0;
+  return n;
 }
 
 // ---------------------------------------------------------------------------
